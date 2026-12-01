@@ -2,7 +2,6 @@
 
 [![Release](https://img.shields.io/github/v/release/c-fraser/unssh?logo=github&sort=semver)](https://github.com/c-fraser/unssh/releases)
 [![Go Reference](https://pkg.go.dev/badge/github.com/c-fraser/unssh.svg)](https://pkg.go.dev/github.com/c-fraser/unssh)
-[![Go Report Card](https://goreportcard.com/badge/github.com/c-fraser/unssh)](https://goreportcard.com/report/github.com/c-fraser/unssh)
 [![Apache License 2.0](https://img.shields.io/badge/License-Apache2-blue.svg)](https://www.apache.org/licenses/LICENSE-2.0)
 
 `unssh` finds your unused SSH config files, determined by your bash/zsh history, then archives or deletes them.
