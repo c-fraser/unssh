@@ -4,7 +4,8 @@
 [![Go Reference](https://pkg.go.dev/badge/github.com/c-fraser/unssh.svg)](https://pkg.go.dev/github.com/c-fraser/unssh)
 [![Apache License 2.0](https://img.shields.io/badge/License-Apache2-blue.svg)](https://www.apache.org/licenses/LICENSE-2.0)
 
-`unssh` finds your unused SSH config files, determined by your bash/zsh history, then archives or deletes them.
+`unssh` finds SSH config files whose hosts haven't shown up in bash/zsh history recently, then
+archives or deletes them.
 
 ## Install
 
@@ -37,7 +38,7 @@ unssh --delete --yes                      # delete stale and orphan files (witho
 
 | Option          | Purpose                                                              |
 | --------------- | -------------------------------------------------------------------- |
-| `-c, --config`  | main ssh config (default `~/.ssh/config`)                            |
+| `-c, --config`  | main SSH config (default `~/.ssh/config`)                            |
 | `-H, --history` | history file to scan, repeatable (default `$HISTFILE`, zsh and bash) |
 | `-d, --days`    | unused for this many days counts as stale (default 180)              |
 | `--archive DIR` | move flagged files into `DIR`                                        |

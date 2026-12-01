@@ -12,8 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// Command unssh finds, then cleans up, SSH config files whose hosts haven't shown up in shell
-// history recently.
+// Command unssh finds SSH config files whose hosts haven't shown up in bash/zsh history recently,
+// then archives or deletes them.
 //
 // It walks ~/.ssh/config and every file it pulls in via Include, collects the Host aliases each
 // file defines, and looks for those aliases in bash/zsh history. A file is stale when none of its
@@ -52,24 +52,26 @@ func main() {
 	cmd := &cobra.Command{
 		Use:     "unssh",
 		Version: version,
-		Short:   "Finds, then cleans up, SSH config files whose hosts haven't been used recently",
-		Long: `Finds, then cleans up, SSH config files whose hosts haven't been used recently.
+		Short: "Finds SSH config files whose hosts haven't shown up in bash/zsh history recently, " +
+			"then archives or deletes them",
+		Long: `Finds SSH config files whose hosts haven't shown up in bash/zsh history recently, then
+archives or deletes them.
 
 Walks ~/.ssh/config and every file it pulls in via Include, collects the Host aliases each file
 defines, and looks for those aliases in bash/zsh history. A file is stale when none of its hosts
 were used since the cutoff and the file itself wasn't modified since then. Hosts reached only as a
 ProxyJump/ProxyCommand hop inherit the last-used time of the hosts that go through them.
 
-Only shell history is reviewed, so hosts only reached from an IDE, cron, or a trimmed
-history file will appear unused. Thus, use --delete cautiously, or --archive.`,
+Only shell history is checked, so hosts reached only from an IDE, cron, or a trimmed history file
+will appear unused. Review the dry run first, and prefer --archive over --delete.`,
 		Args:         cobra.NoArgs,
 		SilenceUsage: true,
 		RunE:         func(*cobra.Command, []string) error { return run(opts) },
 	}
 	f := cmd.Flags()
-	f.StringVarP(&opts.config, "config", "c", "~/.ssh/config", "main ssh config")
+	f.StringVarP(&opts.config, "config", "c", "~/.ssh/config", "main SSH config")
 	f.StringArrayVarP(&opts.histories, "history", "H", nil,
-		"history file to scan, repeatable (default $HISTFILE, zsh and bash history)")
+		"history file to scan, repeatable (default $HISTFILE, zsh and bash)")
 	f.IntVarP(&opts.days, "days", "d", 180, "unused for this many days counts as stale")
 	f.StringVar(&opts.archive, "archive", "", "move flagged files into `DIR`")
 	f.BoolVar(&opts.delete, "delete", false, "delete flagged files")
@@ -229,7 +231,7 @@ func expandHome(p string) string {
 	return p
 }
 
-// config is an ssh config file along with everything it includes.
+// config is an SSH config file along with everything it includes.
 type config struct {
 	// root is the absolute path of the main config file.
 	root string
@@ -266,7 +268,7 @@ func (b block) evidencePatterns() []string {
 	return out
 }
 
-// parseConfig parses the ssh config at root, following Include directives the way ssh does.
+// parseConfig parses the SSH config at root, following Include directives the way ssh does.
 func parseConfig(root string) (*config, error) {
 	root, err := filepath.Abs(root)
 	if err != nil {
@@ -318,7 +320,7 @@ func parseConfig(root string) (*config, error) {
 // directiveRE splits a config line into its keyword and arguments.
 var directiveRE = regexp.MustCompile(`^\s*([A-Za-z]+)(?:\s*=\s*|\s+)(.*)$`)
 
-// decodeFile parses the ssh config at file, returning its Include arguments separately.
+// decodeFile parses the SSH config at file, returning its Include arguments separately.
 //
 // ssh_config follows Include itself and fails the whole parse on any Match criterion besides
 // "all" and "host", so a single "Match exec" anywhere would make every config unusable. The file
@@ -582,7 +584,7 @@ func blockLastUsed(cfg *config, tokens map[string]time.Time) []time.Time {
 	return used
 }
 
-// findOrphans reports ssh configs next to wildcard Include targets that no Include matches, e.g.
+// findOrphans reports SSH configs next to wildcard Include targets that no Include matches, e.g.
 // editor backups.
 func findOrphans(cfg *config) []report {
 	included := map[string]bool{}
@@ -592,9 +594,9 @@ func findOrphans(cfg *config) []report {
 	var dirs []string
 	for _, g := range cfg.includeGlobs {
 		d := filepath.Dir(g)
-		// only a wildcard name like "config.d/*.conf" marks a directory as dedicated to ssh
+		// only a wildcard name like "config.d/*.conf" marks a directory as dedicated to SSH
 		// configs, while a single file like "~/.orbstack/ssh/config" sits next to keys and other
-		// tool state. The main config's directory is never swept either, it has keys and known_hosts
+		// tool state. The main config's directory is never swept either, since it holds keys and known_hosts
 		if strings.ContainsAny(filepath.Base(g), "*?[") && !strings.ContainsAny(d, "*?[") &&
 			d != filepath.Dir(cfg.root) && !slices.Contains(dirs, d) {
 			dirs = append(dirs, d)
@@ -615,7 +617,7 @@ func findOrphans(cfg *config) []report {
 	return found
 }
 
-// isConfig reports whether the file at p is an ssh config with at least one host specific
+// isConfig reports whether the file at p is an SSH config with at least one host specific
 // enough to measure, so keys, certificates, known_hosts and other files that share a config
 // directory are never orphans.
 func isConfig(p string) bool {
