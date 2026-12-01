@@ -15,6 +15,7 @@ upgrade:
     go get -u ./...
     go get -u tool
     go mod tidy
+    nix run nixpkgs#nix-update -- --flake --version=skip default
 
 # format the project source files
 format:
@@ -28,12 +29,18 @@ lint:
     go vet ./...
     go tool staticcheck ./...
 
+# run the unit tests
+test:
+    go test ./...
+
 # build the application
-build: lint
+build: lint test
     go build -o ./out/unssh .
 
 # release a version of the project
 release: clean lint
+    goreleaser check
+    @test -n "$GITHUB_TOKEN" || (echo 'GITHUB_TOKEN is not set' >&2; exit 1)
     git tag -a 'v{{ version }}' -m 'Release v{{ version }}'
     git push origin 'v{{ version }}'
-    curl -sfL https://goreleaser.com/static/run | bash -s -- release --clean
+    goreleaser release --clean

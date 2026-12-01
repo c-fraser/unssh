@@ -12,7 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// Command unssh finds SSH config files whose hosts haven't shown up in shell history recently.
+// Command unssh finds, then cleans up, SSH config files whose hosts haven't shown up in shell
+// history recently.
 //
 // It walks ~/.ssh/config and every file it pulls in via Include, collects the Host aliases each
 // file defines, and looks for those aliases in bash/zsh history. A file is stale when none of its
@@ -32,6 +33,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"charm.land/lipgloss/v2"
@@ -50,16 +52,16 @@ func main() {
 	cmd := &cobra.Command{
 		Use:     "unssh",
 		Version: version,
-		Short:   "Find SSH config files whose hosts haven't shown up in shell history recently",
-		Long: `Find SSH config files whose hosts haven't shown up in shell history recently.
+		Short:   "Finds, then cleans up, SSH config files whose hosts haven't been used recently",
+		Long: `Finds, then cleans up, SSH config files whose hosts haven't been used recently.
 
 Walks ~/.ssh/config and every file it pulls in via Include, collects the Host aliases each file
 defines, and looks for those aliases in bash/zsh history. A file is stale when none of its hosts
 were used since the cutoff and the file itself wasn't modified since then. Hosts reached only as a
 ProxyJump/ProxyCommand hop inherit the last-used time of the hosts that go through them.
 
-Only shell history counts as evidence, so hosts only reached from an IDE, cron, or a trimmed
-history file look unused. Prefer --archive over --delete.`,
+Only shell history is reviewed, so hosts only reached from an IDE, cron, or a trimmed
+history file will appear unused. Thus, use --delete cautiously, or --archive.`,
 		Args:         cobra.NoArgs,
 		SilenceUsage: true,
 		RunE:         func(*cobra.Command, []string) error { return run(opts) },
@@ -104,6 +106,9 @@ func run(opts options) error {
 	if len(histories) == 0 {
 		return errors.New("no history files found, pass one with --history")
 	}
+	// a missed history file makes every host it holds look unused, so show what was read
+	lipgloss.Fprint(os.Stderr, statusStyles["global"].Render(
+		"scanning "+strings.Join(histories, ", ")), "\n\n")
 
 	cfg, err := parseConfig(expandHome(opts.config))
 	if err != nil {
@@ -153,20 +158,56 @@ func run(opts options) error {
 		dest := filepath.Join(archive, filepath.Base(p))
 		if _, err := os.Lstat(dest); err == nil {
 			fmt.Fprintf(os.Stderr, "skipping %s: %s exists\n", p, dest)
-		} else if err := os.Rename(p, dest); err != nil {
+		} else if err := move(p, dest); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
+// move renames src to dest, copying then removing src when they're on different filesystems,
+// e.g. an archive on another mount.
+func move(src, dest string) error {
+	err := os.Rename(src, dest)
+	if !errors.Is(err, syscall.EXDEV) {
+		return err
+	}
+	info, err := os.Stat(src)
+	if err != nil {
+		return err
+	}
+	data, err := os.ReadFile(src)
+	if err != nil {
+		return err
+	}
+	f, err := os.OpenFile(dest, os.O_WRONLY|os.O_CREATE|os.O_EXCL, info.Mode().Perm())
+	if err != nil {
+		return err
+	}
+	if _, err := f.Write(data); err != nil {
+		f.Close()
+		return errors.Join(err, os.Remove(dest))
+	}
+	if err := f.Close(); err != nil {
+		return errors.Join(err, os.Remove(dest))
+	}
+	// keep the mtime so the archived file still shows when it was last edited
+	if err := os.Chtimes(dest, info.ModTime(), info.ModTime()); err != nil {
+		return err
+	}
+	return os.Remove(src)
+}
+
 // defaultHistories returns the existing shell history files: $HISTFILE, then the usual zsh and
 // bash locations.
 func defaultHistories() []string {
+	candidates := []string{os.Getenv("HISTFILE")}
+	if zdot := os.Getenv("ZDOTDIR"); zdot != "" {
+		candidates = append(candidates, filepath.Join(zdot, ".zsh_history"))
+	}
+	candidates = append(candidates, "~/.zsh_history", "~/.histfile", "~/.bash_history")
 	var found []string
-	for _, c := range []string{
-		os.Getenv("HISTFILE"), "~/.zsh_history", "~/.histfile", "~/.bash_history",
-	} {
+	for _, c := range candidates {
 		if c == "" {
 			continue
 		}
@@ -241,62 +282,91 @@ func parseConfig(root string) (*config, error) {
 			return nil
 		}
 		seen[file] = true
-		f, err := os.Open(file)
+		parsed, includes, err := decodeFile(file)
 		if err != nil {
 			return err
-		}
-		defer f.Close()
-		parsed, err := ssh_config.Decode(f)
-		if err != nil {
-			return fmt.Errorf("%s: %w", file, err)
 		}
 		cfg.files = append(cfg.files, file)
 		for _, h := range parsed.Hosts {
 			b := block{file: file, host: h}
 			for _, node := range h.Nodes {
-				switch n := node.(type) {
-				case *ssh_config.KV:
-					b.jumps = append(b.jumps, jumpHosts(n)...)
-				case *ssh_config.Include:
-					for _, d := range includeDirectives(n) {
-						// like ssh, relative includes in a user config are relative to ~/.ssh
-						g := expandHome(d)
-						if !filepath.IsAbs(g) {
-							g = filepath.Join(home, ".ssh", g)
-						}
-						cfg.includeGlobs = append(cfg.includeGlobs, g)
-						matches, _ := filepath.Glob(g)
-						for _, m := range matches {
-							if err := visit(m); err != nil {
-								return err
-							}
-						}
-					}
+				if kv, ok := node.(*ssh_config.KV); ok {
+					b.jumps = append(b.jumps, jumpHosts(kv)...)
 				}
 			}
 			cfg.blocks = append(cfg.blocks, b)
+		}
+		for _, d := range includes {
+			// like ssh, relative includes in a user config are relative to ~/.ssh
+			g := expandHome(d)
+			if !filepath.IsAbs(g) {
+				g = filepath.Join(home, ".ssh", g)
+			}
+			cfg.includeGlobs = append(cfg.includeGlobs, g)
+			matches, _ := filepath.Glob(g)
+			for _, m := range matches {
+				if err := visit(m); err != nil {
+					return err
+				}
+			}
 		}
 		return nil
 	}
 	return cfg, visit(root)
 }
 
-// includeDirectives recovers the Include arguments, which ssh_config only exposes via String.
-func includeDirectives(inc *ssh_config.Include) []string {
-	s := strings.TrimSpace(inc.String())
-	if i := strings.Index(s, " #"); i >= 0 {
-		s = s[:i]
+// directiveRE splits a config line into its keyword and arguments.
+var directiveRE = regexp.MustCompile(`^\s*([A-Za-z]+)(?:\s*=\s*|\s+)(.*)$`)
+
+// decodeFile parses the ssh config at file, returning its Include arguments separately.
+//
+// ssh_config follows Include itself and fails the whole parse on any Match criterion besides
+// "all" and "host", so a single "Match exec" anywhere would make every config unusable. The file
+// is rewritten before decoding so that Include lines are dropped (parseConfig follows them),
+// "Match host X" becomes "Host X", and other Match blocks become "Match all", which carries no
+// evidence of use. Host lines are lowercased since ssh matches host names case-insensitively.
+func decodeFile(file string) (*ssh_config.Config, []string, error) {
+	data, err := os.ReadFile(file)
+	if err != nil {
+		return nil, nil, err
 	}
-	fields := strings.Fields(s)[1:]
-	return slices.DeleteFunc(fields, func(f string) bool { return f == "=" })
+	lines := strings.Split(string(data), "\n")
+	var includes []string
+	for i, line := range lines {
+		m := directiveRE.FindStringSubmatch(line)
+		if m == nil {
+			continue
+		}
+		args, _, _ := strings.Cut(m[2], "#")
+		fields := strings.Fields(args)
+		switch strings.ToLower(m[1]) {
+		case "host":
+			lines[i] = strings.ToLower(line)
+		case "match":
+			if len(fields) == 2 && strings.EqualFold(fields[0], "host") {
+				lines[i] = "Host " + strings.ToLower(strings.ReplaceAll(fields[1], ",", " "))
+			} else {
+				lines[i] = "Match all"
+			}
+		case "include":
+			includes = append(includes, fields...)
+			lines[i] = ""
+		}
+	}
+	cfg, err := ssh_config.DecodeBytes([]byte(strings.Join(lines, "\n")))
+	if err != nil {
+		return nil, nil, fmt.Errorf("%s: %w", file, err)
+	}
+	return cfg, includes, nil
 }
 
 // jumpHosts returns the hosts a ProxyJump or ProxyCommand option connects through.
 func jumpHosts(kv *ssh_config.KV) []string {
 	var hosts []string
+	value := strings.ToLower(kv.Value)
 	switch strings.ToLower(kv.Key) {
 	case "proxyjump":
-		for hop := range strings.SplitSeq(kv.Value, ",") {
+		for hop := range strings.SplitSeq(value, ",") {
 			hop = strings.TrimPrefix(strings.TrimSpace(hop), "ssh://")
 			hop = hop[strings.LastIndex(hop, "@")+1:]
 			hop, _, _ = strings.Cut(hop, ":")
@@ -306,7 +376,7 @@ func jumpHosts(kv *ssh_config.KV) []string {
 		}
 	case "proxycommand":
 		// free-form, so keep every token and let block matching decide
-		for _, t := range tokenRE.FindAllString(kv.Value, -1) {
+		for _, t := range tokenRE.FindAllString(value, -1) {
 			if !strings.HasPrefix(t, "-") {
 				hosts = append(hosts, t)
 			}
@@ -326,8 +396,9 @@ var (
 	bashTSRE = regexp.MustCompile(`^#(\d{9,})$`)
 )
 
-// tokenLastUsed maps every word in the history files to the last time it appeared. Every
-// command counts, not just ssh, so hosts used via scp, rsync, ansible, git, etc. are found too.
+// tokenLastUsed maps every lowercased word in the history files to the last time it appeared.
+// Every command counts, not just ssh, so hosts used via scp, rsync, ansible, git, etc. are found
+// too.
 func tokenLastUsed(histories []string) (map[string]time.Time, error) {
 	last := map[string]time.Time{}
 	for _, h := range histories {
@@ -336,7 +407,7 @@ func tokenLastUsed(histories []string) (map[string]time.Time, error) {
 			return nil, err
 		}
 		for _, e := range entries {
-			for _, tok := range tokenRE.FindAllString(e.cmd, -1) {
+			for _, tok := range tokenRE.FindAllString(strings.ToLower(e.cmd), -1) {
 				if last[tok].Before(e.ts) {
 					last[tok] = e.ts
 				}
@@ -389,6 +460,7 @@ func readHistory(file string) ([]entry, error) {
 }
 
 // unmetafy undoes zsh's history encoding, which writes some bytes as 0x83 followed by byte^0x20.
+// It mirrors zsh's own unmetafy, the inverse of the metafy it applies when saving history.
 func unmetafy(data []byte) []byte {
 	out := make([]byte, 0, len(data))
 	for i := 0; i < len(data); i++ {
@@ -510,7 +582,8 @@ func blockLastUsed(cfg *config, tokens map[string]time.Time) []time.Time {
 	return used
 }
 
-// findOrphans reports files next to Include targets that no Include matches, e.g. editor backups.
+// findOrphans reports ssh configs next to wildcard Include targets that no Include matches, e.g.
+// editor backups.
 func findOrphans(cfg *config) []report {
 	included := map[string]bool{}
 	for _, f := range cfg.files {
@@ -519,9 +592,11 @@ func findOrphans(cfg *config) []report {
 	var dirs []string
 	for _, g := range cfg.includeGlobs {
 		d := filepath.Dir(g)
-		// never sweep the directory holding the main config: it has keys and known_hosts
-		if !strings.ContainsAny(d, "*?[") && d != filepath.Dir(cfg.root) &&
-			!slices.Contains(dirs, d) {
+		// only a wildcard name like "config.d/*.conf" marks a directory as dedicated to ssh
+		// configs, while a single file like "~/.orbstack/ssh/config" sits next to keys and other
+		// tool state. The main config's directory is never swept either, it has keys and known_hosts
+		if strings.ContainsAny(filepath.Base(g), "*?[") && !strings.ContainsAny(d, "*?[") &&
+			d != filepath.Dir(cfg.root) && !slices.Contains(dirs, d) {
 			dirs = append(dirs, d)
 		}
 	}
@@ -532,12 +607,25 @@ func findOrphans(cfg *config) []report {
 		for _, e := range entries {
 			p := filepath.Join(d, e.Name())
 			info, err := e.Info()
-			if err == nil && info.Mode().IsRegular() && !included[p] {
+			if err == nil && info.Mode().IsRegular() && !included[p] && isConfig(p) {
 				found = append(found, report{path: p, mtime: info.ModTime(), status: "orphan"})
 			}
 		}
 	}
 	return found
+}
+
+// isConfig reports whether the file at p is an ssh config with at least one host specific
+// enough to measure, so keys, certificates, known_hosts and other files that share a config
+// directory are never orphans.
+func isConfig(p string) bool {
+	parsed, _, err := decodeFile(p)
+	if err != nil {
+		return false
+	}
+	return slices.ContainsFunc(parsed.Hosts, func(h *ssh_config.Host) bool {
+		return len(block{host: h}.evidencePatterns()) > 0
+	})
 }
 
 // printReport renders the reports as a table, followed by a count of each status.
@@ -597,6 +685,10 @@ func printReport(reports []report, root string) {
 		if n > 0 {
 			counts = append(counts, statusStyles[s].Render(fmt.Sprintf("%d %s", n, s)))
 		}
+	}
+	if len(counts) == 0 {
+		fmt.Fprintln(os.Stderr, "no included config files")
+		return
 	}
 	lipgloss.Fprintln(os.Stderr, "\n"+strings.Join(counts, ", "))
 }

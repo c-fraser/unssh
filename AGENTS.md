@@ -4,12 +4,16 @@ This file provides guidance to AI agents working with code in this repository.
 
 ## Project
 
-`main.go` is the whole tool. Dev tools are `tool` directives in `go.mod` (run via `go tool`),
-and [`just`](https://github.com/casey/just) recipes wrap them (`just --list`).
+`main.go` is the whole tool. Go, `just`, and goreleaser come from the Nix dev shell (`nix develop`,
+or `nix develop -c <cmd>` for one-off commands). Dev tools are `tool` directives in `go.mod` (run
+via `go tool`), and [`just`](https://github.com/casey/just) recipes wrap them (`just --list`).
 
-- Run `just format` before committing and `just build` (vet, staticcheck, build) to verify
-- There are no automated tests; check changes with `go run .` against a real or temporary ssh
-  config and history file. It's read-only unless `--archive` or `--delete` is passed
+- Run `just format` before committing and `just build` (vet, staticcheck, tests, build) to verify
+- After changing dependencies outside `just upgrade`, refresh `vendorHash` in `flake.nix` with
+  `nix run nixpkgs#nix-update -- --flake --version=skip default`, then check with `nix build`
+- Run `just test` (unit tests in `main_test.go`), and for behavior tests can't show, `go run .`
+  against a real or temporary ssh config and history file. It's read-only unless `--archive` or
+  `--delete` is passed
 
 ## Requirements
 

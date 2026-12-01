@@ -15,6 +15,15 @@
 go install github.com/c-fraser/unssh@latest
 ```
 
+### Nix
+
+```shell
+# run without installing
+nix run github:c-fraser/unssh
+# or, add it to your profile
+nix profile add github:c-fraser/unssh
+```
+
 ### Releases
 
 Download an `unssh` binary from a [release](https://github.com/c-fraser/unssh/releases).
@@ -22,8 +31,8 @@ Download an `unssh` binary from a [release](https://github.com/c-fraser/unssh/re
 ## Usage
 
 ```shell
-unssh                                     # dry run; lists every file and its status
-unssh --archive ~/.ssh/config.d.archive   # moves stale and orphan files (with confirmation)
+unssh                                     # dry run; list every file and its status
+unssh --archive ~/.ssh/config.d.archive   # move stale and orphan files (with confirmation)
 unssh --delete --yes                      # delete stale and orphan files (without confirmation)
 ```
 
@@ -35,6 +44,9 @@ unssh --delete --yes                      # delete stale and orphan files (witho
 | `--archive DIR` | move flagged files into `DIR`                                        |
 | `--delete`      | delete flagged files                                                 |
 | `-y, --yes`     | don't ask before moving or deleting                                  |
+
+Only shell history is checked, so hosts reached only from an IDE, cron, or a trimmed history file
+will appear unused. Review the dry run first, and prefer `--archive` over `--delete`.
 
 ## License
 
